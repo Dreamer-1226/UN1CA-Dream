@@ -49,20 +49,36 @@ std::string jstr(JNIEnv *env, jstring s) {
     return out;
 }
 
-// SM8250: cpu4-6 gold, cpu7 prime; using the little cores too is slower.
-// ggml starts its workers from the calling (shared coroutine) thread, so pin
-// it for the duration of one inference and restore its mask afterwards.
-struct BigCores {
+// SM8250: cpu4-6 gold, cpu7 prime; the little cores only slow ggml down.
+// LC runs as a bound service, so its cpuset can be the background one (only
+// little cores). ggml's workers spin-wait, so asking for more threads than
+// the CPUs we may run on makes every token crawl. Pin the calling (shared
+// coroutine) thread to the allowed big cores for one inference and use as
+// many threads as CPUs we actually got; restore the old mask afterwards.
+struct CpuPlan {
     cpu_set_t old{};
-    bool ok = false;
-    BigCores() {
+    bool pinned = false;
+    int threads = 1;
+    std::string desc;
+    CpuPlan() {
         long n = sysconf(_SC_NPROCESSORS_CONF);
-        if (n < 8 || sched_getaffinity(0, sizeof(old), &old) != 0) return;
-        cpu_set_t set; CPU_ZERO(&set);
-        for (int c = (int)n - 4; c < n; c++) CPU_SET(c, &set);
-        ok = sched_setaffinity(0, sizeof(set), &set) == 0;
+        if (sched_getaffinity(0, sizeof(old), &old) != 0) { threads = 2; desc = "affinity ?"; return; }
+        cpu_set_t big; CPU_ZERO(&big);
+        int nbig = 0, nall = 0;
+        for (int c = 0; c < n && c < CPU_SETSIZE; c++) {
+            if (!CPU_ISSET(c, &old)) continue;
+            nall++;
+            if (!desc.empty()) desc += ","; desc += std::to_string(c);
+            if (n >= 8 && c >= n - 4) { CPU_SET(c, &big); nbig++; }
+        }
+        if (nbig > 0 && sched_setaffinity(0, sizeof(big), &big) == 0) {
+            pinned = true;
+            threads = nbig;
+        } else {
+            threads = nall < kThreads ? (nall > 0 ? nall : 1) : kThreads;
+        }
     }
-    ~BigCores() { if (ok) sched_setaffinity(0, sizeof(old), &old); }
+    ~CpuPlan() { if (pinned) sched_setaffinity(0, sizeof(old), &old); }
 };
 
 void load_cfg() {
@@ -121,6 +137,10 @@ JNI() jint JNICALL FN(nativeInit)(JNIEnv *env, jobject, jstring filesDir, jstrin
     llama_backend_init();
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
+    // Read the weights into memory instead of mapping /system: a bound
+    // service's file pages are the first to go under memory pressure, and
+    // re-faulting them from flash costs seconds per token.
+    mp.load_mode = LLAMA_LOAD_MODE_NONE;
     g_model = llama_model_load_from_file((g_dir + "/model.gguf").c_str(), mp);
     if (!g_model) { LOGE("model load failed from %s", g_dir.c_str()); return INTERNAL; }
     llama_context_params cp = llama_context_default_params();
@@ -129,7 +149,9 @@ JNI() jint JNICALL FN(nativeInit)(JNIEnv *env, jobject, jstring filesDir, jstrin
     g_ctx = llama_init_from_model(g_model, cp);
     if (!g_ctx) { LOGE("context init failed"); llama_model_free(g_model); g_model = nullptr; return INTERNAL; }
     long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    LOGI("ss_llm_1b loaded from %s in %ld ms, %zu LoRA routes", g_dir.c_str(), ms, g_cfg.size());
+    std::string cg;
+    std::getline(std::ifstream("/proc/self/cpuset"), cg);
+    LOGI("ss_llm_1b loaded from %s in %ld ms, %zu LoRA routes, cpuset %s", g_dir.c_str(), ms, g_cfg.size(), cg.c_str());
     return OK;
 }
 
@@ -156,7 +178,8 @@ JNI() jint JNICALL FN(nativeInference)(JNIEnv *env, jobject thiz, jstring input,
     std::lock_guard<std::mutex> l(g_lock);
     if (!g_ctx) return INTERNAL;
     g_cancel = false;
-    BigCores pin;
+    CpuPlan cpu;
+    llama_set_n_threads(g_ctx, cpu.threads, cpu.threads);
     std::string prompt = jstr(env, input), op = jstr(env, task), lang = jstr(env, locale).substr(0, 2);
     auto t0 = std::chrono::steady_clock::now();
 
@@ -186,7 +209,8 @@ JNI() jint JNICALL FN(nativeInference)(JNIEnv *env, jobject thiz, jstring input,
     llama_sampler_free(smp);
     auto t2 = std::chrono::steady_clock::now();
     auto ms = [](auto a, auto b) { return (long)std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
-    LOGI("%s/%s lora=%s prompt %zu tok %ld ms, gen %d tok %ld ms", op.c_str(), lang.c_str(), ad ? "yes" : "no",
+    LOGI("%s/%s lora=%s cpus %s -> %d threads%s, prompt %zu tok %ld ms, gen %d tok %ld ms", op.c_str(),
+         lang.c_str(), ad ? "yes" : "no", cpu.desc.c_str(), cpu.threads, cpu.pinned ? " (big)" : "",
          toks.size(), ms(t0, t1), n, ms(t1, t2));
     deliver(env, thiz, out);
     return OK;
