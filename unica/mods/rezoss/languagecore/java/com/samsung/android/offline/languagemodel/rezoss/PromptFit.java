@@ -137,6 +137,8 @@ public final class PromptFit {
             if (type == null || !"summarize".equals(type.toString())) return out;
             String prompt = (String) call(policy, "getPrompt");
             if (prompt == null) return out;
+            String digest = takeDigest(prompt);
+            if (digest != null) return digest;
             if (!isCallSummary(prompt)) return cleanNote(out);
             String t = out.trim();
             // a second "Keywords:" means the model started over; keep the first answer
@@ -265,10 +267,99 @@ public final class PromptFit {
                 if (!ph) kept.add(shortNick(l));
             }
             String text = join(kept.isEmpty() ? all : kept);
+            List<String> named = new ArrayList<String>();
+            for (String l : all) named.add(shortNick(l));
+            String digest = groupDigest(named);
+            if (digest != null) {
+                // The model only gets a placeholder; fixSummary answers with the digest.
+                String id = Long.toString(System.nanoTime(), 36);
+                if (DIGESTS.size() > 32) DIGESTS.clear();
+                DIGESTS.put(id, digest);
+                text = DIGEST_MARK + id;
+            }
             return json.substring(0, q) + quote(text) + json.substring(end[0]);
         } catch (Throwable t) {
             return json;
         }
+    }
+
+    // Group chats with three or more people: ss_llm_1b cannot keep track of
+    // who said what there (it swaps speakers and invents topics), so they get
+    // an extractive digest instead: each person's most substantial lines.
+    private static final String DIGEST_MARK = "RZDIGEST:";
+    private static final java.util.Map<String, String> DIGESTS =
+            new java.util.concurrent.ConcurrentHashMap<String, String>();
+    private static final int DIGEST_SPEAKERS = 4, DIGEST_LINES = 2, DIGEST_CHARS = 32;
+
+    static String takeDigest(String prompt) {
+        int m = prompt.indexOf(DIGEST_MARK);
+        if (m < 0) return null;
+        int e = m + DIGEST_MARK.length();
+        while (e < prompt.length() && Character.isLetterOrDigit(prompt.charAt(e))) e++;
+        return DIGESTS.remove(prompt.substring(m + DIGEST_MARK.length(), e));
+    }
+
+    private static boolean filler(String t) {
+        String x = t.replaceAll("[ㄱ-ㅎㅏ-ㅣ.,!?~^ ]", "");
+        if (x.length() < 2) return true;
+        for (String p : PLACEHOLDERS) if (t.equals(p)) return true;
+        return false;
+    }
+
+    static String groupDigest(List<String> lines) {
+        List<String> names = new ArrayList<String>();
+        java.util.Map<String, List<String>> said = new java.util.HashMap<String, List<String>>();
+        java.util.Map<String, Integer> count = new java.util.HashMap<String, Integer>();
+        String last = null;
+        for (String l : lines) {
+            int c = l.indexOf(": ");
+            String who, t;
+            if (c > 0 && c <= 40) { who = l.substring(0, c).trim(); t = l.substring(c + 2).trim(); }
+            else if (last != null) { who = last; t = l.trim(); }      // continuation of a message
+            else continue;
+            last = who;
+            if (!said.containsKey(who)) { names.add(who); said.put(who, new ArrayList<String>()); count.put(who, 0); }
+            count.put(who, count.get(who) + 1);
+            if (t.startsWith("샵검색: ")) t = t.substring(5).trim() + " 공유";
+            if (!filler(t)) said.get(who).add(t);
+        }
+        if (names.size() < 3) return null;
+        List<String> talkers = new ArrayList<String>();
+        for (String n : names) if (!said.get(n).isEmpty()) talkers.add(n);
+        if (talkers.isEmpty()) {
+            return join3(names) + "이(가) 이모티콘과 웃음을 주고받았다.";
+        }
+        // the most active talkers, kept in order of appearance
+        List<String> top = new ArrayList<String>(talkers);
+        java.util.Collections.sort(top, (a, b) -> said.get(b).size() - said.get(a).size());
+        top = top.subList(0, Math.min(DIGEST_SPEAKERS, top.size()));
+        StringBuilder b = new StringBuilder();
+        for (String n : talkers) {
+            if (!top.contains(n)) continue;
+            List<String> msgs = new ArrayList<String>(said.get(n));
+            List<String> best = new ArrayList<String>(msgs);
+            java.util.Collections.sort(best, (x, y) -> y.length() - x.length());
+            best = best.subList(0, Math.min(DIGEST_LINES, best.size()));
+            StringBuilder l = new StringBuilder(n).append(": ");
+            boolean first = true;
+            for (String m : msgs) {                                   // original order
+                if (!best.contains(m)) continue;
+                if (!first) l.append(", ");
+                m = m.replaceAll("[.。]+$", "");
+                l.append(m.length() > DIGEST_CHARS ? m.substring(0, DIGEST_CHARS) + "…" : m);
+                first = false;
+            }
+            if (b.length() > 0) b.append('\n');
+            b.append(l);
+        }
+        int rest = names.size() - top.size();
+        if (rest > 0) b.append('\n').append("외 ").append(rest).append("명 대화");
+        return b.toString();
+    }
+
+    private static String join3(List<String> n) {
+        if (n.size() <= 3) return String.join(", ", n);
+        return String.join(", ", n.subList(0, 3)) + " 외 " + (n.size() - 3) + "명";
     }
 
     /**
