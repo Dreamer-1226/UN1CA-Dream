@@ -35,6 +35,10 @@ case "$TARGET_CODENAME" in
         SET_METADATA "system" "system/priv-app/OfflineLanguageModel_stub" 0 0 755 "u:object_r:system_file:s0" || return 1
         SET_METADATA "system" "system/priv-app/OfflineLanguageModel_stub/sllm" 0 0 755 "u:object_r:system_file:s0" || return 1
         rm -rf "$LC_BUILD"
+        # LC is a bound service, which leaves it in the background cpuset
+        # (little cores only on SM8250): 5 s prompts and 4.7 s per token.
+        APPLY_PATCH "system" "system/framework/services.jar" \
+            "$LC_ROOT/services.jar/0001-Keep-Language-Core-out-of-the-background-cpuset.patch" || return 1
         SET_PROP "system" "ro.unica.local_llm" "languagecore" || return 1
         ;;
     *)

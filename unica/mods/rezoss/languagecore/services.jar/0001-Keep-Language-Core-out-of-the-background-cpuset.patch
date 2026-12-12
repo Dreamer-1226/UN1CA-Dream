@@ -1,0 +1,41 @@
+AUTHOR ssch71
+
+--- a/smali/com/android/server/am/psc/OomAdjuster.smali
++++ b/smali/com/android/server/am/psc/OomAdjuster.smali
+@@ -2274,7 +2274,7 @@
+ .end method
+ 
+ .method public final postUpdateOomAdjInnerLSP(ILcom/android/server/am/psc/ActiveUidsInternal;JJJZ)V
+-    .locals 55
++    .locals 56
+ 
+     move-object/from16 v1, p0
+ 
+@@ -2532,6 +2532,27 @@
+ 
+     move/from16 v46, v4
+ 
++    move/from16 v55, v5
++
++    iget-object v4, v6, Lcom/android/server/am/psc/ProcessRecordInternal;->processName:Ljava/lang/String;
++
++    const-string v5, "com.samsung.android.offline.languagemodel"
++
++    invoke-virtual {v5, v4}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++
++    move-result v4
++
++    if-eqz v4, :rezoss_lc_sched_done
++
++    const/4 v4, 0x2
++
++    if-ge v3, v4, :rezoss_lc_sched_done
++
++    move v3, v4
++
++    :rezoss_lc_sched_done
++    move/from16 v5, v55
++
+     iget-object v4, v6, Lcom/android/server/am/psc/ProcessRecordInternal;->mWaitingToKill:Ljava/lang/String;
+ 
+     move-object/from16 v35, v4
