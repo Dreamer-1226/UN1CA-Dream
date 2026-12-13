@@ -156,6 +156,10 @@ public final class PromptFit {
         try {
             if (out == null) return null;
             Object type = call(request, "getType");
+            if (type != null && "reply_config".equals(type.toString())) {
+                String json = replyJson(out, (String) call(policy, "getPrompt"));
+                if (json != null) return json;
+            }
             if (type == null || !"summarize".equals(type.toString())) return out;
             String prompt = (String) call(policy, "getPrompt");
             if (prompt == null) return out;
@@ -271,6 +275,7 @@ public final class PromptFit {
             "ko", "en", "zh", "ja", "es", "fr", "de", "it", "pt"));
 
     public static String fixRequest(String json) {
+        if (json != null && json.indexOf(REPLY_TASK) >= 0) return replyRequest(json);
         if (json == null || json.indexOf("action_point_summary") < 0) return json;
         String out = json.replaceAll("(\"type\"\\s*:\\s*\")action_point_summary\"", "$1summarize\"");
         if (out.equals(json)) return json;
@@ -281,6 +286,83 @@ public final class PromptFit {
         out = unwrapContent(out);
         android.util.Log.i("RezossPromptFit", "action_point_summary -> summarize (" + sys + "): " + json);
         return out;
+    }
+
+    /*
+     * One UI 9 keyboard "AI reply" (aioskernelservice) sends type "generic" with an
+     * English task asking for {"negative","neutral","positive"} JSON. Generic runs on
+     * the summary LoRA with the language detected from that English task, so the
+     * 1B model summarized the chat and the keyboard waited forever. Ask the stock
+     * smart-reply path instead (reply_config, its LoRA, the chat's language) and
+     * shape its candidates into the JSON the keyboard parses.
+     */
+    private static final String REPLY_TASK = "Suggest three different replies";
+    private static final java.util.Map<String, String> REPLY_PENDING =
+            new java.util.concurrent.ConcurrentHashMap<String, String>();
+
+    static String replyRequest(String json) {
+        try {
+            int k = json.indexOf("\"content\"");
+            if (k < 0) return json;
+            int q = json.indexOf('"', json.indexOf(':', k + 9));
+            int[] end = new int[1];
+            String content = readString(json, q, end);
+            int a = content.indexOf("[{<(Input)>}]"), b = content.indexOf("[{<(Reply)>}]");
+            if (a < 0) return json;
+            String input = content.substring(a + 13, b > a ? b : content.length());
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("\"speaker\"\\s*:\\s*\"([^\"]*)\"\\s*,\\s*\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+                    .matcher(input);
+            List<String> lines = new ArrayList<String>();
+            while (m.find()) {
+                String t = m.group(2).replace("\\\"", "\"").replace("\\n", " ").trim();
+                if (t.isEmpty()) continue;
+                lines.add(("sender".equals(m.group(1)) ? "Others: " : "Me: ") + t);
+            }
+            if (lines.isEmpty()) return json;
+            while (lines.size() > 3) lines.remove(0);
+            String conv = join(lines);
+            String lang = "ko";
+            java.util.regex.Matcher l = java.util.regex.Pattern.compile("\"lang\"\\s*:\\s*\"([a-z]{2})").matcher(json);
+            if (l.find()) lang = l.group(1);
+            if (REPLY_PENDING.size() > 16) REPLY_PENDING.clear();
+            REPLY_PENDING.put(conv, lang);
+            String app = "com.samsung.android.aioskernelservice";
+            java.util.regex.Matcher r = java.util.regex.Pattern.compile("\"requestedApp\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+            if (r.find()) app = r.group(1);
+            String out = "{\"content\":" + quote(conv) + ",\"promptParam\":{\"target_language\":\"" + lang
+                    + "\"},\"requestedApp\":\"" + app + "\",\"type\":\"reply_config\"}";
+            android.util.Log.i("RezossPromptFit", "AI reply generic -> reply_config (" + lang + ", " + lines.size() + " lines)");
+            return out;
+        } catch (Throwable t) {
+            return json;
+        }
+    }
+
+    static String replyJson(String out, String prompt) {
+        if (prompt == null) return null;
+        String lang = null;
+        for (java.util.Map.Entry<String, String> e : REPLY_PENDING.entrySet()) {
+            if (prompt.contains(e.getKey())) { lang = e.getValue(); REPLY_PENDING.remove(e.getKey()); break; }
+        }
+        if (lang == null) return null;
+        List<String> got = new ArrayList<String>();
+        for (String l : stripInvented(out, prompt).split("\n")) {
+            String t = l.replaceAll("^\\s*(\\d+[.)]|[-*•]|(Me|User|나)\\s*:)\\s*", "").replaceAll("^[\"']|[\"']$", "").trim();
+            if (t.isEmpty() || t.length() > 60) continue;
+            boolean dup = false;
+            for (String g : got) if (similar(norm(g), norm(t)) || norm(g).equals(norm(t))) dup = true;
+            if (!dup) got.add(t);
+        }
+        boolean ko = "ko".equals(lang);
+        // fill missing slots with plain stock answers so the keyboard always has three chips
+        String[] fb = ko ? new String[] {"지금은 좀 어려워요", "어떤 거요?", "좋아요!"}
+                         : new String[] {"Sorry, I can't right now", "What do you mean?", "Sounds good!"};
+        String pos = got.size() > 0 ? got.get(0) : fb[2];
+        String neu = got.size() > 1 ? got.get(1) : fb[1];
+        String neg = got.size() > 2 ? got.get(2) : fb[0];
+        android.util.Log.i("RezossPromptFit", "AI reply candidates " + got.size() + " -> JSON");
+        return "{\"negative\":" + quote(neg) + ",\"neutral\":" + quote(neu) + ",\"positive\":" + quote(pos) + "}";
     }
 
     // Lines that only say a sticker/photo was sent: nothing to summarize.
