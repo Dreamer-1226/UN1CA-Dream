@@ -116,7 +116,7 @@ public final class NativeWallpaper {
             if ((which & 3) != 2) return;
             Context context = (Context) engine.getClass().getMethod("getAppContext").invoke(engine);
             int source = ((Number) engine.getClass().getMethod("getSourceWhich").invoke(engine)).intValue();
-            int wallpaper = WallpaperManager.getInstance(context).getWallpaperId(source);
+            int wallpaper = cachedWallpaperId(WallpaperManager.getInstance(context), source);
             int orientationValue = context.getResources().getConfiguration().orientation;
             pass.set(new Pass(which, wallpaper, previous));
             if (liveEngine.get() != engine) liveEngine = new java.lang.ref.WeakReference<>(engine);
@@ -127,6 +127,22 @@ public final class NativeWallpaper {
         } catch (ReflectiveOperationException | RuntimeException failure) {
             Log.w(TAG, "Wallpaper frame identity unavailable", failure);
         }
+    }
+
+    private static int cachedId, cachedIdWhich;
+    private static long cachedIdTime;
+
+    /** begin() runs for every wallpaper frame and getWallpaperId is a binder call into
+     *  system_server (thousands per minute while the depth effect redraws). The id only
+     *  changes with the wallpaper, so reuse it for 2 s. */
+    static int cachedWallpaperId(WallpaperManager manager, int which) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (cachedIdWhich == which && now - cachedIdTime < 2000) return cachedId;
+        int id = manager.getWallpaperId(which);
+        cachedId = id;
+        cachedIdWhich = which;
+        cachedIdTime = now;
+        return id;
     }
 
     public static void end() {

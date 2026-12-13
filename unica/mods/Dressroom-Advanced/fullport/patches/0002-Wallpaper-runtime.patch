@@ -3023,7 +3023,7 @@ Subject: [PATCH] Add native Dressroom Advanced implementation and attribution
 +.end method
 --- /dev/null
 +++ b/smali_classes4/dev/denver/dressroomadvanced/NativeWallpaper.smali
-@@ -0,0 +1,3568 @@
+@@ -0,0 +1,3613 @@
 +.class public final Ldev/denver/dressroomadvanced/NativeWallpaper;
 +.super Ljava/lang/Object;
 +.source "NativeWallpaper.java"
@@ -3602,7 +3602,7 @@ Subject: [PATCH] Add native Dressroom Advanced implementation and attribution
 +
 +    move-result-object v4
 +
-+    invoke-virtual {v4, v3}, Landroid/app/WallpaperManager;->getWallpaperId(I)I
++    invoke-static {v4, v3}, Ldev/denver/dressroomadvanced/NativeWallpaper;->cachedWallpaperId(Landroid/app/WallpaperManager;I)I
 +
 +    move-result v3
 +
@@ -6591,6 +6591,51 @@ Subject: [PATCH] Add native Dressroom Advanced implementation and attribution
 +    .line 400
 +    :goto_29
 +    return p0
++.end method
++.field private static cachedId:I
++.field private static cachedIdTime:J
++.field private static cachedIdWhich:I
++
++# begin() runs for every wallpaper frame; getWallpaperId is a binder call into
++# system_server (thousands per minute while the depth effect redraws). The id
++# only changes with the wallpaper, so reuse it for 2 s.
++.method static cachedWallpaperId(Landroid/app/WallpaperManager;I)I
++    .registers 10
++
++    invoke-static {}, Landroid/os/SystemClock;->uptimeMillis()J
++
++    move-result-wide v0
++
++    sget v2, Ldev/denver/dressroomadvanced/NativeWallpaper;->cachedIdWhich:I
++
++    if-ne v2, p1, :rz_refresh
++
++    sget-wide v3, Ldev/denver/dressroomadvanced/NativeWallpaper;->cachedIdTime:J
++
++    sub-long v3, v0, v3
++
++    const-wide/16 v5, 0x7d0
++
++    cmp-long v7, v3, v5
++
++    if-gez v7, :rz_refresh
++
++    sget v2, Ldev/denver/dressroomadvanced/NativeWallpaper;->cachedId:I
++
++    return v2
++
++    :rz_refresh
++    invoke-virtual {p0, p1}, Landroid/app/WallpaperManager;->getWallpaperId(I)I
++
++    move-result v2
++
++    sput v2, Ldev/denver/dressroomadvanced/NativeWallpaper;->cachedId:I
++
++    sput p1, Ldev/denver/dressroomadvanced/NativeWallpaper;->cachedIdWhich:I
++
++    sput-wide v0, Ldev/denver/dressroomadvanced/NativeWallpaper;->cachedIdTime:J
++
++    return v2
 +.end method
 --- /dev/null
 +++ b/smali_classes4/dev/denver/dressroomadvanced/TiltTracker.smali
