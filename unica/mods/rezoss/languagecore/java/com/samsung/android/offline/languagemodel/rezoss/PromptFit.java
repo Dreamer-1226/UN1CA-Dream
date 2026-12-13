@@ -337,7 +337,7 @@ public final class PromptFit {
     private static final String DIGEST_MARK = "RZDIGEST:";
     private static final java.util.Map<String, String> DIGESTS =
             new java.util.concurrent.ConcurrentHashMap<String, String>();
-    private static final int DIGEST_SPEAKERS = 4, DIGEST_LINES = 2, DIGEST_CHARS = 32;
+    private static final int DIGEST_SPEAKERS = 4, DIGEST_LINES = 1, DIGEST_CHARS = 22;
 
     static String takeDigest(String prompt) {
         int m = prompt.indexOf(DIGEST_MARK);
@@ -394,7 +394,11 @@ public final class PromptFit {
                 if (!best.contains(m)) continue;
                 if (!first) l.append(", ");
                 m = m.replaceAll("[.。]+$", "");
-                l.append(m.length() > DIGEST_CHARS ? m.substring(0, DIGEST_CHARS) + "…" : m);
+                if (m.length() > DIGEST_CHARS) {
+                    int cut = m.lastIndexOf(' ', DIGEST_CHARS);       // end on a word
+                    m = m.substring(0, cut > DIGEST_CHARS / 2 ? cut : DIGEST_CHARS).replaceAll("[,\\s]+$", "") + "…";
+                }
+                l.append(m);
                 first = false;
             }
             if (b.length() > 0) b.append('\n');
@@ -419,7 +423,12 @@ public final class PromptFit {
         int c = line.indexOf(": ");
         if (c <= 0 || c > 40) return line;
         String nick = line.substring(0, c), rest = line.substring(c);
-        int sl = nick.indexOf('/');
+        // "name/device/role", "방장 | AI, 전기차 전도사", "Window | 18Pro"
+        int sl = -1;
+        for (char sep : new char[] {'/', '|'}) {
+            int i = nick.indexOf(sep);
+            if (i > 0 && (sl < 0 || i < sl)) sl = i;
+        }
         if (sl > 0) nick = nick.substring(0, sl);
         nick = nick.replaceAll("\\s*\\([^)]*\\)\\s*$", "").trim();
         return nick.isEmpty() ? line : nick + rest;
