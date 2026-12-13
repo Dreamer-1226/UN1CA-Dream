@@ -39,7 +39,7 @@ public final class PromptFit {
             int max = Math.min(384, ((Number) call(params, "getMaxToken", type)).intValue()) - MARGIN;
             String head = prompt.substring(0, a + IN.length()), tail = prompt.substring(b);
             // AiCore hands over nicknames with JSON-escaped slashes ("M1 \/ ...")
-            List<String> lines = dedupe(prompt.substring(a + IN.length(), b).replace("\\/", "/").split("\n"));
+            List<String> lines = dedupe(scrub(prompt.substring(a + IN.length(), b).replace("\\/", "/").split("\n")));
             String out = head + join(lines) + tail;
             int count = tokens(engine, out);
             for (int guard = 0; count > max && guard < 200; guard++) {
@@ -63,6 +63,28 @@ public final class PromptFit {
         } catch (Throwable t) {
             // Leave the request untouched; the stock length check still applies.
         }
+    }
+
+    /**
+     * Carrier/bank texts are mostly boilerplate the 1B model latches onto: links,
+     * "[Web발신]" tags, pointer glyphs and a "<제목: ...>" header repeating the body.
+     */
+    static String[] scrub(String[] src) {
+        List<String> out = new ArrayList<String>();
+        for (String line : src) {
+            boolean link = line.matches(".*https?://.*");
+            String l = line.replaceAll("https?://\\S+", "")
+                    .replaceAll("\\[(Web발신|국제발신|국외발신|웹발신)\\]", "")
+                    .replaceAll("<제목:\\s*(.+?)>", "$1")
+                    .trim().replaceAll("^([^:]{0,20}:\\s*)?[☞▶►→▷※·•\\-]+\\s*", "$1")
+                    .trim();
+            if (l.replaceAll("[\\p{Punct}\\s]", "").isEmpty()) continue;
+            if (link && l.length() < 15) continue;          // "LTE 요금제 <link>"
+            out.add(l);
+        }
+        // a "[데이터 추가충전]" header whose items were links only
+        while (!out.isEmpty() && out.get(out.size() - 1).matches("\\[[^\\]]+\\]")) out.remove(out.size() - 1);
+        return out.toArray(new String[0]);
     }
 
     static List<String> dedupe(String[] src) {
@@ -139,7 +161,7 @@ public final class PromptFit {
             if (prompt == null) return out;
             String digest = takeDigest(prompt);
             if (digest != null) return digest;
-            if (!isCallSummary(prompt)) return cleanNote(out);
+            if (!isCallSummary(prompt)) return cleanNote(out, prompt);
             String t = out.trim();
             // a second "Keywords:" means the model started over; keep the first answer
             int k = t.indexOf("Keywords:"), again = k < 0 ? -1 : t.indexOf("Keywords:", k + 1);
@@ -166,8 +188,10 @@ public final class PromptFit {
      * take after a blank line, or restates a sentence it already wrote. Keep
      * the first take and drop sentences that repeat an earlier one.
      */
-    static String cleanNote(String out) {
-        String t = out.replace("\\/", "/").trim();
+    static String cleanNote(String out) { return cleanNote(out, ""); }
+
+    static String cleanNote(String out, String prompt) {
+        String t = stripInvented(out.replace("\\/", "/"), prompt).trim();
         if (t.isEmpty()) return out;
         t = t.split("\\n\\s*\\n")[0].trim();
         List<String> seen = new ArrayList<String>();
@@ -189,6 +213,30 @@ public final class PromptFit {
             b.append(l);
         }
         return b.length() > 0 ? b.toString() : t;
+    }
+
+    // Hashtags and emoji the model tacks on ("📱💻#KT데이터잔량") that the input never had.
+    static String stripInvented(String out, String prompt) {
+        String src = prompt == null ? "" : prompt;
+        StringBuilder b = new StringBuilder();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("#[^\\s#]+").matcher(out);
+        int last = 0;
+        while (m.find()) {
+            b.append(out, last, m.start());
+            if (src.contains(m.group())) b.append(m.group());
+            last = m.end();
+        }
+        b.append(out.substring(last));
+        String t = b.toString();
+        StringBuilder e = new StringBuilder();
+        for (int i = 0; i < t.length(); ) {
+            int cp = t.codePointAt(i);
+            int ty = Character.getType(cp);
+            boolean emoji = cp >= 0x1F000 || ty == Character.OTHER_SYMBOL || cp == 0xFE0F || cp == 0x200D;
+            if (!emoji || src.contains(new String(Character.toChars(cp)))) e.appendCodePoint(cp);
+            i += Character.charCount(cp);
+        }
+        return e.toString().replaceAll("[ \\t]{2,}", " ").replaceAll("(?m)[ \\t]+$", "");
     }
 
     // The "2 keywords" part of each summarization.call task line
